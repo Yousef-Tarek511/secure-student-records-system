@@ -1,0 +1,15 @@
+# Python cache & environments
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Machine-specific local DB connection config (use gui/config.example.ini as template)
+gui/config.ini
