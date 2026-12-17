@@ -123,20 +123,29 @@ flowchart TD
 
 ## 📋 RBAC Security Matrix
 
+Every cell below is enforced **both** at the SQL Server level ([`07_roles_and_permissions.sql`](database/07_roles_and_permissions.sql) + caller-verified stored procedures) and in the GUI router ([`gui/srms/ui/router.py`](gui/srms/ui/router.py)):
+
 | Capability / Operation | Admin `(Lvl 3)` | Instructor `(Lvl 2)` | TA `(Lvl 1)` | Student `(Lvl 1)` | Guest `(Lvl 0)` |
 |---|:---:|:---:|:---:|:---:|:---:|
-| View own profile | ✅ | ✅ | ✅ | ✅ | ❌ |
-| Edit own profile | ✅ | ✅ | ✅ | ❌ | ❌ |
-| View grades | ✅ *(All)* | ✅ *(Assigned)* | ❌ | ✅ *(Published Own Only)* | ❌ |
-| Enter / edit grades | ✅ | ✅ *(Assigned)* | ❌ | ❌ | ❌ |
-| View attendance | ✅ *(All)* | ✅ *(Assigned)* | ✅ *(Assigned)* | ✅ *(Own Only)* | ❌ |
-| Manage attendance | ✅ | ✅ *(Assigned)* | ✅ *(Assigned)* | ❌ | ❌ |
-| View TA assigned students | ✅ | — | ✅ *(Assigned)* | ❌ | ❌ |
-| Manage users & assign roles | ✅ | ❌ | ❌ | ❌ | ❌ |
-| View public course info | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Inference-controlled stats (`>= 3`) | ✅ *(All)* | ✅ *(All + Assigned Grades)* | ✅ *(No Grades)* | ✅ *(No Grades)* | ❌ |
-| Submit role upgrade request *(Part B)* | ❌ | ❌ | ✅ *(→ Instructor)* | ✅ *(→ TA / Instructor)* | ❌ |
-| Approve / deny role requests *(Part B)* | ✅ | ❌ | ❌ | ❌ | ❌ |
+| **View own profile** | ✅ | ✅ | ✅ | ✅ | ❌ |
+| **Edit own profile** | ✅ | ✅ | ✅ | ❌ | ❌ |
+| **View grades** | ✅ *(All)* | ✅ *(Assigned)* | ❌ | ✅ *(Published Own Only)* | ❌ |
+| **Edit / enter grades** | ✅ *(All)* | ✅ *(Assigned)* | ❌ | ❌ | ❌ |
+| **View attendance** | ✅ *(All)* | ✅ *(Assigned)* | ✅ *(Assigned)* | ✅ *(Own Only)* | ❌ |
+| **Edit / manage attendance** | ✅ *(All)* | ✅ *(Assigned)* | ✅ *(Assigned)* | ❌ | ❌ |
+| **Manage users & assign roles** | ✅ | ❌ | ❌ | ❌ | ❌ |
+| **View public course info** | ✅ | ✅ | ✅ | ✅ | ✅ |
+| **View full course details** | ✅ | ✅ | ✅ | ✅ | ❌ |
+| **View student records** | ✅ *(All)* | ✅ *(Assigned)* | ✅ *(Assigned)* | ✅ *(Own Only)* | ❌ |
+| **Attendance & dept stats (`>= 3`)** | ✅ | ✅ | ✅ | ✅ | ❌ |
+| **Grade statistics (`>= 3`)** | ✅ *(All)* | ✅ *(Assigned)* | ❌ | ❌ | ❌ |
+| **MLS Read / NWD / Flow checks** | ✅ | ✅ | ✅ | ✅ | ❌ *(GUI)* / ✅ *(Lvl 0 SQL)* |
+| **Transfer classified data *(Flow)*** | ✅ | ✅ | ✅ | ❌ | ❌ |
+| **Submit role upgrade request *(Part B)*** | ❌ | ❌ | ✅ *(→ Instructor)* | ✅ *(→ TA / Instructor)* | ❌ |
+| **Approve / deny role requests *(Part B)*** | ✅ | ❌ | ❌ | ❌ | ❌ |
+
+> [!NOTE]
+> Students have **no access** to raw `Secret` grades or `Date_Entered` (matching the Security Matrix); they only view their own **published** grades declassified via `vw_StudentPublishedGrades` (satisfying Section 5.5 *Student GUI*).
 
 ---
 
