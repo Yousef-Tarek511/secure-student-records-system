@@ -1,400 +1,315 @@
 # Secure Student Records Management System (SRMS)
-## Comprehensive Technical Documentation Report
+## Project Documentation Report
 
-> **Course:** Database Security — Fall 2025 Term Project (Phase 2)  
-> **Scope:** Part A Core Security Models (15 Marks) + Bonus Mechanisms (+3 Marks) + Part B Role Upgrade Workflow (10 Marks)  
-> **Technology Stack:** Microsoft SQL Server (T-SQL) · Python 3.10+ (Tkinter + `pyodbc`)  
-> **Repository:** [secure-student-records-system](https://github.com/Yousef-Tarek511/secure-student-records-system)
+**Course:** Database Security — Fall 2025 (Term Project — Phase 2)  
+**Deliverable:** Part A (Core Security Models + Bonus) & Part B (Role Upgrade Request Workflow)  
+**Database Engine:** Microsoft SQL Server (T-SQL)  
+**Application Layer:** Python 3.10+ (Tkinter + `pyodbc`)  
 
 ---
 
 ## Table of Contents
 
-1. [Executive Summary & Project Objectives](#1-executive-summary--project-objectives)
-2. [System & Security Architecture](#2-system--security-architecture)
-3. [Database Schema & Data Dictionary](#3-database-schema--data-dictionary)
-4. [Deep Dive: The Five Security Models (+3 Bonus)](#4-deep-dive-the-five-security-models-3-bonus)
-5. [Desktop GUI Application & Role-Based Screens](#5-desktop-gui-application--role-based-screens)
-6. [Part B: Role Upgrade Request Workflow](#6-part-b-role-upgrade-request-workflow)
-7. [Comprehensive Test Cases & Screenshot Evidence](#7-comprehensive-test-cases--screenshot-evidence)
-8. [Viva Defense Q&A Guide](#8-viva-defense-qa-guide)
+1. [Project Overview & Architecture](#1-project-overview--architecture)
+2. [Database Schema Description](#2-database-schema-description)
+3. [Security Models Implementation & Test Cases](#3-security-models-implementation--test-cases)
+   - 3.1 [Access Control (RBAC)](#31-access-control-rbac)
+   - 3.2 [Inference Control](#32-inference-control)
+   - 3.3 [Flow Control (+2 Bonus)](#33-flow-control-2-bonus)
+   - 3.4 [Multilevel Security — Bell–LaPadula (+1 Bonus)](#34-multilevel-security--belllapadula-1-bonus)
+   - 3.5 [Encryption at Rest (AES-256 + SHA-256)](#35-encryption-at-rest-aes-256--sha-256)
+4. [Role-Based GUI Application](#4-role-based-gui-application)
+5. [Part B: Role Upgrade Request Workflow](#5-part-b-role-upgrade-request-workflow)
+6. [Summary of Verification Suite](#6-summary-of-verification-suite)
 
 ---
 
-## 1. Executive Summary & Project Objectives
+## 1. Project Overview & Architecture
 
-The **Secure Student Records Management System (SRMS)** models a realistic academic records platform managing highly sensitive student profiles, grades, attendance records, instructor profiles, and authentication credentials. Rather than trusting application-side filtering, SRMS enforces **defense-in-depth** with **Microsoft SQL Server** acting as the authoritative security boundary and a layered **Python Tkinter** desktop client providing role-tailored views and client-side data-leakage guardrails.
+The **Secure Student Records Management System (SRMS)** manages sensitive academic records (student profiles, grades, attendance, course catalogs, instructor profiles, and user accounts) while enforcing all security policies directly at the **Microsoft SQL Server** layer and reinforcing them in the **Python Tkinter** desktop client.
 
-### Alignment with Project Objectives
+### 1.1 Architectural Design
+- **Database Security Layer (`database/01_*.sql` – `07_*.sql`, combined in `database/build_all.sql`)**: Enforces 5 SQL Server roles (`Admin`, `Instructor`, `TA`, `Student`, `GuestRole`), explicit `GRANT`/`REVOKE`/`DENY`, 28 caller-verified public stored procedures (`AS CALLER` + `fn_GetVerifiedUserID()`), 11 non-granted internal cryptographic/DDL helpers (`*_Internal` with `EXECUTE AS OWNER`), 11 security views, 9 triggers, and a 3-tier AES-256 encryption hierarchy.
+- **Application Core Layer (`gui/srms/core/`)**: Manages a dedicated non-pooled `pyodbc` connection per logged-in user (`pyodbc.pooling = False`), impersonates the SQL Server database user (`EXECUTE AS USER`), executes exclusively parameterized stored procedures (`EXEC dbo.usp_*`), translates SQL refusals cleanly, and enforces client-side copy/paste/export blocking (`flow_guard.py`).
+- **Presentation Layer (`gui/srms/ui/`)**: Routes each authenticated role strictly to permitted tabs (`router.py`) with classification banners and automatic clipboard wiping on tab switch and logout.
 
-| # | Term Project Objective | SRMS Implementation |
-|---|---|---|
-| **1** | Design a secure SQL Server database schema | 11 normalized tables (`02_schema.sql`) with strict PK/FK integrity, check constraints (`CK_USERS_Role_Clearance`, `CK_USERS_Entity`), filtered unique indexes, and MLS `Classification_Level` (`0`–`3`) on every table. |
-| **2** | Develop a functional GUI desktop application | Layered Python Tkinter application (`gui/srms/`) connected via non-pooled `pyodbc` sessions with background worker threading (`ThreadPoolExecutor`) so the UI never freezes. |
-| **3** | Enforce Access Control via SQL roles & app RBAC | 5 SQL Server roles (`Admin`, `Instructor`, `TA`, `Student`, `GuestRole`), explicit `GRANT`/`REVOKE`/`DENY`, 28 caller-verified stored procedures, and a strict GUI role router (`router.py`). |
-| **4** | Implement Inference Control | Query Set Size Control (`HAVING COUNT(DISTINCT Student_Key) >= 3`) in restricted views and statistical procedures, plus strict exclusion of grade statistics from TAs and Students. |
-| **5** | Apply Flow Control (+2 Bonus) | Database downflow blocking (`usp_PreventDownflow`, `usp_TransferClassifiedData`), 7 declassification-blocking triggers across all classified tables, and GUI copy/paste/export/print blocking (`flow_guard.py`) with live visual `[BLOCKED]` alerts and clipboard wiping. |
-| **6** | Implement Multilevel Security / Bell–LaPadula (+1 Bonus) | 4-level security lattice (`0` Public → `3` Top Secret), RBAC-scoped MLS views enforcing **No Read Up (NRU)**, and **No Write Down (NWD)** enforced via `usp_EnforceNoWriteDown`, `trg_COURSE_NoWriteDown`, and `trg_STUDENT_NoWriteDown`. |
-| **7** | Secure all sensitive data using encryption | 3-tier SQL Server cryptography (`DMK` → `SRMS_Cert` → `SRMS_AES_Key` `AES_256`) using `EncryptByKey()` / `DecryptByKey()` plus `SHA2_256` hashing for login authentication. |
-| **8** | Implement Part B Role Upgrade Workflow (10 Marks) | Self-service `Request Role Upgrade` form (`Student`/`TA` → `Pending` in `ROLE_REQUESTS`) and Admin `Pending Role Requests` dashboard (`Approve`/`Deny`) with atomic `USERS` + SQL Role updates. |
+### 1.2 Anti-Spoofing Session Verification
+All 28 public stored procedures run `AS CALLER` so `USER_NAME()` inside `dbo.fn_GetVerifiedUserID()` always identifies the real impersonated database user (`admin1`, `inst1`, `ta1`, `stud1`, `guest1`). The function hashes `USER_NAME()` with `SHA2_256` and verifies it matches `SESSION_CONTEXT(N'User_ID')`. Any attempt to forge `SESSION_CONTEXT` is rejected with error `50001`. Only the 11 internal helpers that open `SRMS_AES_Key` or run role DDL execute `WITH EXECUTE AS OWNER`, with zero direct `GRANT` to any role (reachable strictly via SQL Server Ownership Chaining).
 
 ---
 
-## 2. System & Security Architecture
+## 2. Database Schema Description
 
-### 2.1 Three-Tier Defense-in-Depth Architecture
+### 2.1 Security Classification Lattice (MLS)
 
-```mermaid
-flowchart TD
-    subgraph UI["Presentation Layer — gui/srms/ui/"]
-        Login["login.py (Auth + Clearance Detection)"]
-        Router["router.py (Strict Role -> Tabs Matrix)"]
-        Screens["9 Domain Screens (Profile, Grades, Attendance, Users, Requests, Stats, Lab)"]
-        Guard["core/flow_guard.py (Block Copy/Paste/Export/Print + Clipboard Wipe)"]
-    end
+| Level | Classification | Assigned Roles (Clearance) | Database Tables (Object Classification) |
+|---:|---|---|---|
+| `0` | Unclassified (Public) | `Guest` | `COURSE` |
+| `1` | Confidential | `Student`, `TA` | `STUDENT`, `INSTRUCTOR`, `ATTENDANCE`, `STUDENT_COURSE`, `COURSE_TA`, `COURSE_INSTRUCTOR` |
+| `2` | Secret | `Instructor` | `GRADES` |
+| `3` | Top Secret | `Admin` | `USERS`, `ROLE_REQUESTS`, `SECURITY_AUDIT_LOG` |
 
-    subgraph Core["Core / Data Access Layer — gui/srms/core/"]
-        Session["session.py & config.py"]
-        DB["database.py (Sole pyodbc Module — Non-Pooled Session + EXECUTE AS USER + Parameterized EXEC SP Only)"]
-    end
+### 2.2 Detailed Table Descriptions
 
-    subgraph SQL["SQL Server Security Layer — database/ (SRMS)"]
-        Roles["5 SQL Roles + GRANT / REVOKE / DENY (07)"]
-        SPs["28 AS CALLER SPs + 11 Isolated *_Internal OWNER Helpers (06)"]
-        Views["RBAC-Scoped MLS Views & Inference Control Views (04)"]
-        AES["DMK -> SRMS_Cert -> SRMS_AES_Key AES-256 (01)"]
-        Tables["11 Classified Tables + SECURITY_AUDIT_LOG (02)"]
-        Triggers["7 PreventDownflow Triggers + 2 No Write Down Triggers (05)"]
-    end
-
-    Login --> DB
-    Session -.-> Router
-    Router --> Screens
-    Screens --> Guard
-    Screens --> DB
-    DB -->|"EXEC dbo.usp_*"| Roles
-    Roles --> SPs
-    SPs --> Views
-    SPs --> AES
-    SPs --> Tables
-    Tables --> Triggers
-```
-
-### 2.2 Anti-Spoofing Session Verification Pattern
-
-A subtle vulnerability in SQL Server applications arises when stored procedures are declared `WITH EXECUTE AS OWNER`: inside the procedure, `USER_NAME()` switches to `'dbo'`, defeating any check comparing `SESSION_CONTEXT(N'User_ID')` against the real caller.
-
-SRMS completely eliminates this vulnerability using a **Caller-Verified Wrapper + Ownership Chaining** pattern:
-
-1. On login, `database.py` opens a dedicated non-pooled connection (`pyodbc.pooling = False`), executes `EXECUTE AS USER = N'<username>'` (strictly whitelisted via regex), and calls `dbo.usp_LoginUser`.
-2. **All 28 public `usp_*` procedures run `AS CALLER`** (no `WITH EXECUTE AS OWNER`). Inside every procedure, `dbo.fn_GetVerifiedUserID()` inspects the real SQL Server `USER_NAME()` (e.g., `stud1`, `guest1`) and verifies that its `SHA2_256` hash matches the `User_ID` stored in `SESSION_CONTEXT(N'User_ID')`.
-3. If an attacker (e.g., `guest1`) manually executes `EXEC sys.sp_set_session_context @key = N'User_ID', @value = 1;` to impersonate `admin1`, `fn_GetVerifiedUserID()` detects the mismatch (`guest1 ≠ admin1`), returns `NULL`, and the procedure immediately throws **`50001: Authentication Error: Valid user session not found`**.
-4. Only the **11 privileged operations** requiring `OPEN SYMMETRIC KEY` or dynamic user/role DDL delegate to paired `*_Internal` procedures (`WITH EXECUTE AS OWNER`). **Zero roles are granted `EXECUTE` on any `*_Internal` procedure** — they are reachable strictly via SQL Server Ownership Chaining *after* the public caller wrapper has authenticated and authorized the caller.
-
-### 2.3 Modular Codebase Organization
-
-| Layer | Folder / Files | Responsibility |
-|---|---|---|
-| **Database Build** | `database/01_*.sql` → `07_*.sql` + `build_all.sql` | Modular DDL, encryption hierarchy, encrypted seed data, views, triggers, stored procedures, and RBAC permissions; `build_all.sql` runs `01`–`07` in one click without polluting data. |
-| **Database Tests** | `database/08_verification_tests.sql` | 9 automated test suites covering encryption, anti-spoofing, RBAC, MLS, Flow Control, Inference Control, and Part B (every mutating test wrapped in `BEGIN TRAN ... ROLLBACK`). |
-| **GUI Core** | `gui/srms/core/` (`config.py`, `database.py`, `session.py`, `flow_guard.py`) | INI configuration loading, dedicated `pyodbc` execution & error translation, in-memory session state, and GUI copy/export blocking. |
-| **GUI Presentation** | `gui/srms/ui/` (`app.py`, `router.py`, `components/`, `screens/`) | Main window shell, role-to-tab RBAC routing, reusable widgets (`ClassBanner`, `DataTable`, `ProcScreen`, `FormDialog`), and 9 domain-specific screens. |
-
----
-
-## 3. Database Schema & Data Dictionary
-
-### 3.1 Entity-Relationship Overview
-
-```mermaid
-erDiagram
-    STUDENT ||--o| USERS : "linked_account (Student_Key)"
-    INSTRUCTOR ||--o| USERS : "linked_account (Instructor_ID)"
-    STUDENT ||--o{ STUDENT_COURSE : "enrolls_in"
-    COURSE ||--o{ STUDENT_COURSE : "has_enrolled"
-    USERS ||--o{ COURSE_TA : "assigned_as_TA"
-    COURSE ||--o{ COURSE_TA : "assisted_by"
-    USERS ||--o{ COURSE_INSTRUCTOR : "teaches"
-    COURSE ||--o{ COURSE_INSTRUCTOR : "taught_by"
-    STUDENT ||--o{ GRADES : "receives"
-    COURSE ||--o{ GRADES : "evaluated_in"
-    STUDENT ||--o{ ATTENDANCE : "tracked_in"
-    COURSE ||--o{ ATTENDANCE : "recorded_for"
-    USERS ||--o{ ROLE_REQUESTS : "submits"
-    USERS ||--o{ ROLE_REQUESTS : "reviews"
-    USERS ||--o{ SECURITY_AUDIT_LOG : "audited_actor"
-```
-
-### 3.2 Table-by-Table Data Dictionary
-
-#### 3.2.1 `dbo.STUDENT` — Classification: `1 (Confidential)`
-| Column | Type | Constraints | Security / Classification |
+#### 2.2.1 `dbo.STUDENT` (Classification: Level 1 – Confidential)
+| Column | Data Type | Constraints | Security / Notes |
 |---|---|---|---|
-| `Student_Key` | `INT IDENTITY(1,1)` | `PRIMARY KEY` | Surrogate PK preserving FK integrity |
-| `Student_Number_Encrypted` | `VARBINARY(256)` | `NOT NULL` | **AES-256 Encrypted** (`EncryptByKey`) |
+| `Student_Key` | `INT IDENTITY(1,1)` | `PRIMARY KEY` | Surrogate PK maintaining FK integrity |
+| `Student_Number_Encrypted` | `VARBINARY(256)` | `NOT NULL` | AES-256 encrypted Student ID (`EncryptByKey`) |
 | `Full_Name` | `NVARCHAR(100)` | `NOT NULL` | Confidential |
 | `Email` | `NVARCHAR(100)` | `NOT NULL, UNIQUE` | Confidential |
-| `Phone_Encrypted` | `VARBINARY(256)` | `NULL` | **AES-256 Encrypted** (`EncryptByKey`) |
+| `Phone_Encrypted` | `VARBINARY(256)` | `NULL` | AES-256 encrypted phone (`EncryptByKey`) |
 | `DOB` | `DATE` | `NOT NULL` | Confidential |
-| `Department` | `NVARCHAR(50)` | `NOT NULL` | Unclassified (used in Inference Control) |
-| `Clearance_Level` | `INT` | `NOT NULL DEFAULT 1, CHECK (0..3)` | Subject MLS Clearance |
-| `Classification_Level` | `TINYINT` | `NOT NULL DEFAULT 1, CHECK (0..3)` | Object MLS Classification |
+| `Department` | `NVARCHAR(50)` | `NOT NULL` | Unclassified (used in department statistics) |
+| `Clearance_Level` | `INT` | `DEFAULT 1, CHECK (0..3)` | Subject MLS clearance level |
+| `Classification_Level` | `TINYINT` | `DEFAULT 1, CHECK (0..3)` | Object MLS classification level |
 
-#### 3.2.2 `dbo.INSTRUCTOR` — Classification: `1 (Confidential)` | Subject Clearance: `2 (Secret)`
-| Column | Type | Constraints | Security / Classification |
+#### 2.2.2 `dbo.INSTRUCTOR` (Classification: Level 1 – Confidential | Subject Clearance: Level 2 – Secret)
+| Column | Data Type | Constraints | Security / Notes |
 |---|---|---|---|
 | `Instructor_ID` | `INT` | `PRIMARY KEY` | Confidential |
 | `Full_Name` | `NVARCHAR(100)` | `NOT NULL` | Confidential |
 | `Email` | `NVARCHAR(100)` | `NOT NULL, UNIQUE` | Confidential |
-| `Clearance_Level` | `INT` | `NOT NULL DEFAULT 2, CHECK (0..3)` | Subject MLS Clearance (Secret) |
-| `Classification_Level` | `TINYINT` | `NOT NULL DEFAULT 1, CHECK (0..3)` | Object MLS Classification |
+| `Clearance_Level` | `INT` | `DEFAULT 2, CHECK (0..3)` | Subject MLS clearance level (Secret) |
+| `Classification_Level` | `TINYINT` | `DEFAULT 1, CHECK (0..3)` | Object MLS classification level |
 
-#### 3.2.3 `dbo.COURSE` — Classification: `0 (Unclassified / Public)`
-| Column | Type | Constraints | Security / Classification |
+#### 2.2.3 `dbo.COURSE` (Classification: Level 0 – Unclassified / Public)
+| Column | Data Type | Constraints | Security / Notes |
 |---|---|---|---|
 | `Course_ID` | `INT` | `PRIMARY KEY` | Public |
 | `Course_Name` | `NVARCHAR(100)` | `NOT NULL` | Unclassified |
-| `Description` | `NVARCHAR(MAX)` | `NULL` | Unclassified (non-Guest via `usp_GetCourseDetails`) |
-| `Public_Info` | `NVARCHAR(MAX)` | `NULL` | **Visible to Guest** via `vw_PublicCourseInfo` |
-| `Classification_Level` | `TINYINT` | `NOT NULL DEFAULT 0, CHECK (0..3)` | Object MLS Classification |
+| `Description` | `NVARCHAR(MAX)` | `NULL` | Unclassified (restricted from Guest via RBAC) |
+| `Public_Info` | `NVARCHAR(MAX)` | `NULL` | Visible to Guest via `vw_PublicCourseInfo` |
+| `Classification_Level` | `TINYINT` | `DEFAULT 0, CHECK (0..3)` | Object MLS classification level |
 
-#### 3.2.4 `dbo.GRADES` — Classification: `2 (Secret)`
-| Column | Type | Constraints | Security / Classification |
+#### 2.2.4 `dbo.GRADES` (Classification: Level 2 – Secret)
+| Column | Data Type | Constraints | Security / Notes |
 |---|---|---|---|
 | `Grade_ID` | `INT IDENTITY(1,1)` | `PRIMARY KEY` | Secret |
-| `Student_Key` | `INT` | `NOT NULL, FK → STUDENT` | Links to student whose ID is AES-encrypted |
+| `Student_Key` | `INT` | `NOT NULL, FK → STUDENT` | References student with AES-encrypted ID |
 | `Course_ID` | `INT` | `NOT NULL, FK → COURSE, UQ(Student_Key, Course_ID)` | Secret |
-| `Grade_Value_Encrypted` | `VARBINARY(256)` | `NOT NULL` | **AES-256 Encrypted** (`EncryptByKey`) |
-| `Date_Entered` | `DATETIME2(0)` | `NOT NULL DEFAULT SYSDATETIME()` | **Instructor/Admin only** (hidden from Students) |
-| `Is_Published` | `BIT` | `NOT NULL DEFAULT 0` | Controls student published-grade visibility |
-| `Classification_Level` | `TINYINT` | `NOT NULL DEFAULT 2, CHECK (0..3)` | Object MLS Classification (Secret) |
+| `Grade_Value_Encrypted` | `VARBINARY(256)` | `NOT NULL` | AES-256 encrypted grade (`EncryptByKey`) |
+| `Date_Entered` | `DATETIME2(0)` | `DEFAULT SYSDATETIME()` | Instructor/Admin only (withheld from Students) |
+| `Is_Published` | `BIT` | `DEFAULT 0` | Controls published grade visibility to Students |
+| `Classification_Level` | `TINYINT` | `DEFAULT 2, CHECK (0..3)` | Object MLS classification level |
 
-#### 3.2.5 `dbo.ATTENDANCE` — Classification: `1 (Confidential)`
-| Column | Type | Constraints | Security / Classification |
+#### 2.2.5 `dbo.ATTENDANCE` (Classification: Level 1 – Confidential)
+| Column | Data Type | Constraints | Security / Notes |
 |---|---|---|---|
 | `Attendance_ID` | `INT IDENTITY(1,1)` | `PRIMARY KEY` | Confidential |
 | `Student_Key` | `INT` | `NOT NULL, FK → STUDENT` | Confidential |
 | `Course_ID` | `INT` | `NOT NULL, FK → COURSE` | Confidential |
 | `Status` | `BIT` | `NOT NULL` | `1 = Present`, `0 = Absent` |
-| `Date_Recorded` | `DATETIME2(0)` | `NOT NULL DEFAULT SYSDATETIME()` | Confidential |
-| `Classification_Level` | `TINYINT` | `NOT NULL DEFAULT 1, CHECK (0..3)` | Confidential (reconciled for TA/Student NRU) |
+| `Date_Recorded` | `DATETIME2(0)` | `DEFAULT SYSDATETIME()` | Confidential |
+| `Classification_Level` | `TINYINT` | `DEFAULT 1, CHECK (0..3)` | Confidential (enables Student/TA NRU consistency) |
 
-#### 3.2.6 `dbo.USERS` — Classification: `3 (Top Secret)`
-| Column | Type | Constraints | Security / Classification |
+#### 2.2.6 `dbo.USERS` (Classification: Level 3 – Top Secret)
+| Column | Data Type | Constraints | Security / Notes |
 |---|---|---|---|
-| `User_ID` | `INT IDENTITY(1,1)` | `PRIMARY KEY` | Internal identifier |
-| `Username_Encrypted` | `VARBINARY(256)` | `NOT NULL` | **AES-256 Encrypted** |
-| `Username_Hash` | `VARBINARY(64)` | `NOT NULL, UNIQUE` | **SHA2_256 Hash** (indexed login lookup) |
-| `Password_Encrypted` | `VARBINARY(256)` | `NOT NULL` | **AES-256 Encrypted** (Section 4.5) |
-| `Password_Hash` | `VARBINARY(64)` | `NOT NULL` | **SHA2_256 Hash** (Section 5.1 secure login) |
-| `Full_Name`, `Email` | `NVARCHAR(100)` | `NULL` | Account profile fields |
-| `User_Role` | `NVARCHAR(20)` | `CHECK (Admin, Instructor, TA, Student, Guest)` | Enforces RBAC role |
-| `Clearance_Level` | `INT` | `CK_USERS_Role_Clearance` | Strictly bound to role (`0`–`3`) |
-| `Classification_Level` | `TINYINT` | `NOT NULL DEFAULT 3` | Top Secret |
-| `Student_Key`, `Instructor_ID` | `INT` | `FK`, `CK_USERS_Entity`, Filtered Unique Indexes | Ensures strict 1-to-1 entity linkage |
+| `User_ID` | `INT IDENTITY(1,1)` | `PRIMARY KEY` | Internal user identifier |
+| `Username_Encrypted` | `VARBINARY(256)` | `NOT NULL` | AES-256 encrypted username |
+| `Username_Hash` | `VARBINARY(64)` | `NOT NULL, UNIQUE` | `SHA2_256` hash for indexed lookup |
+| `Password_Encrypted` | `VARBINARY(256)` | `NOT NULL` | AES-256 encrypted password (at rest) |
+| `Password_Hash` | `VARBINARY(64)` | `NOT NULL` | `SHA2_256` hash (secure login verification) |
+| `Full_Name`, `Email` | `NVARCHAR(100)` | `NULL` | Account profile attributes |
+| `User_Role` | `NVARCHAR(20)` | `CHECK (Admin, Instructor, TA, Student, Guest)` | Enforces valid application role |
+| `Clearance_Level` | `INT` | `CK_USERS_Role_Clearance` | Strictly coupled to `User_Role` (`0`–`3`) |
+| `Classification_Level` | `TINYINT` | `DEFAULT 3, CHECK (0..3)` | Top Secret |
+| `Student_Key`, `Instructor_ID` | `INT` | `FK`, `CK_USERS_Entity`, Filtered Unique Indexes | Enforces 1-to-1 entity linkage per role |
 
-#### 3.2.7 Bridge & Governance Tables
-- **`dbo.STUDENT_COURSE` (Confidential = 1)**: `(Student_Key, Course_ID)` composite PK, `Enrollment_Date`, `Is_Active`. Scopes course enrollments and Inference Control counts.
-- **`dbo.COURSE_TA` (Confidential = 1)**: `(TA_User_ID, Course_ID)` composite PK, `Assigned_Date`. Enforces Section 5.4 so TAs see **only** students and attendance in their assigned courses.
-- **`dbo.COURSE_INSTRUCTOR` (Confidential = 1)**: `(Instructor_User_ID, Course_ID)` composite PK, `Assigned_Date`. Scopes Instructors to their assigned courses.
-- **`dbo.ROLE_REQUESTS` (Top Secret = 3 — Part B)**: `Request_ID`, `User_ID (FK)`, `Username_Encrypted`, `Current_Role`, `Requested_Role`, `Reason`, `Comments`, `Date_Submitted`, `Status` (`Pending`/`Approved`/`Denied`), `Reviewed_By_User_ID (FK)`, `Reviewed_At`, `Classification_Level`.
-- **`dbo.SECURITY_AUDIT_LOG` (Top Secret = 3)**: `Audit_ID`, `User_ID`, `Action_Type` (`NO_WRITE_DOWN`, `FLOW_CONTROL`, `DATA_TRANSFER`, `TRUSTED_SUBJECT_WRITE`), `Source_Object`, `Target_Object`, `Outcome`, `Details`, `Logged_At`, `Classification_Level`.
+#### 2.2.7 Supporting & Governance Tables
+- **`dbo.STUDENT_COURSE` (Level 1)**: `(Student_Key, Course_ID)` composite PK, `Enrollment_Date`, `Is_Active`. Tracks active enrollments and supports Inference Control group counts.
+- **`dbo.COURSE_TA` (Level 1)**: `(TA_User_ID, Course_ID)` composite PK, `Assigned_Date`. Scopes TA visibility strictly to assigned courses.
+- **`dbo.COURSE_INSTRUCTOR` (Level 1)**: `(Instructor_User_ID, Course_ID)` composite PK, `Assigned_Date`. Scopes Instructor grade/attendance access to assigned courses.
+- **`dbo.ROLE_REQUESTS` (Level 3 — Part B)**: `Request_ID (PK)`, `User_ID (FK)`, `Username_Encrypted`, `Current_Role`, `Requested_Role`, `Reason`, `Comments`, `Date_Submitted`, `Status` (`Pending`/`Approved`/`Denied`), `Reviewed_By_User_ID (FK)`, `Reviewed_At`, `Classification_Level`.
+- **`dbo.SECURITY_AUDIT_LOG` (Level 3)**: `Audit_ID (PK)`, `User_ID`, `Action_Type`, `Source_Object`, `Target_Object`, `Outcome`, `Details`, `Logged_At`, `Classification_Level`. Records Flow Control events, NWD blocks, and Trusted Subject operations.
 
-### 3.3 Key Design Decisions (Engineering Justifications)
-1. **Surrogate `Student_Key` + AES-256 `Student_Number_Encrypted`**: SQL Server's `EncryptByKey()` uses a random initialization vector (non-deterministic ciphertext), meaning encrypted columns cannot participate directly in SQL `PRIMARY KEY` / `FOREIGN KEY` joins. Using an internal surrogate `Student_Key` maintains relational integrity while the actual Student ID (`1001`–`1004`) remains AES-256 encrypted at rest.
-2. **Dual AES-256 + SHA-256 on Credentials**: Section 4.5 mandates `EncryptByKey()` on Passwords and Usernames, while Section 5.1 mandates hashing for secure login. Storing both satisfies every rubric criterion while enabling fast unique-indexed lookups on `Username_Hash`.
-3. **`ATTENDANCE` Classification (`1 = Confidential`) & Trusted Subjects**: Because Students and TAs hold `Clearance_Level = 1 (Confidential)` and must view/manage attendance (Sections 5.4 & 5.5), classifying `ATTENDANCE` at Level 1 satisfies Bell–LaPadula **No Read Up** without contradiction. When higher-clearance `Instructor` (`2`) or `Admin` (`3`) roles modify attendance (or Instructor edits own `INSTRUCTOR` profile), they act as **audited Bell–LaPadula Trusted Subjects**, with every operation recorded in `SECURITY_AUDIT_LOG`.
-4. **Published Grades Controlled Declassification**: Reconciles the Security Matrix (`Student: View grades ✖`) with Section 5.5 (`Student GUI: View published grades`) via `vw_StudentPublishedGrades` — exposing only rows where `Is_Published = 1` for the logged-in student and withholding the Instructor-only `Date_Entered` column.
+### 2.3 Key Schema Design Rationale
+1. **Surrogate `Student_Key` with AES-256 `Student_Number_Encrypted`**: Because SQL Server's `EncryptByKey()` uses random IVs (non-deterministic output), encrypted values cannot directly participate in SQL PK/FK joins. `Student_Key` preserves relational integrity while the actual Student ID remains encrypted at rest.
+2. **Dual `Password_Encrypted` and `Password_Hash`**: Storing both AES-256 ciphertext and `SHA2_256` hashes satisfies both Encryption-at-Rest (Section 4.5) and hashed login authentication (Section 5.1).
+3. **`ATTENDANCE` Classification and Trusted Subjects**: Classifying `ATTENDANCE` at Level 1 (`Confidential`) allows `Student` and `TA` (Clearance 1) to read/manage attendance without violating Bell–LaPadula No Read Up. Higher-clearance writes by `Instructor` (2) and `Admin` (3) are executed as audited **Trusted Subject** operations logged in `SECURITY_AUDIT_LOG`.
+4. **Published Grades Declassification**: `vw_StudentPublishedGrades` exposes only published grades (`Is_Published = 1`) for the authenticated student without `Date_Entered`, reconciling the Security Matrix with Section 5.5.
+
+> **[Figure 1 — Insert Screenshot: Database Schema & Objects in SSMS]**  
+> *Where to capture:* Open **SSMS** → expand **Databases → SRMS → Tables**, **Views**, **Programmability → Stored Procedures**, and **Security → Roles → Database Roles** (or create a Database Diagram showing the 11 tables and their foreign keys).
 
 ---
 
-## 4. Deep Dive: The Five Security Models (+3 Bonus)
+## 3. Security Models Implementation & Test Cases
 
-### 4.1 Access Control — RBAC (2 Marks)
+### 3.1 Access Control (RBAC)
 
-#### SQL Roles & Least-Privilege Policy (`07_roles_and_permissions.sql`)
-- 5 roles (`Admin`, `Instructor`, `TA`, `Student`, `GuestRole`) mapped to 10 `WITHOUT LOGIN` demo users (`admin1`, `inst1`, `inst2`, `ta1`, `ta2`, `stud1`–`stud4`, `guest1`).
-- Explicit `REVOKE` and `DENY SELECT, INSERT, UPDATE, DELETE` block direct table queries for all non-Admin roles.
-- Explicit `DENY EXECUTE` blocks unauthorized stored procedures per role (e.g., `usp_GetMyAssignedCourseGrades` and `usp_GetCourseGradeStatistics` denied to `TA`, `Student`, `GuestRole`).
+#### Implementation
+- 5 SQL Server database roles (`[Admin]`, `[Instructor]`, `[TA]`, `[Student]`, `[GuestRole]`) with 10 `WITHOUT LOGIN` users (`database/07_roles_and_permissions.sql`).
+- Explicit `GRANT`, `REVOKE`, and `DENY` rules prevent direct table access by non-Admin roles and enforce least privilege on every stored procedure.
+- Role-based tab visibility enforced in `gui/srms/ui/router.py`.
 
-#### Complete Verified RBAC Security Matrix (16 Operations × 5 Roles)
+#### Security Matrix
 
-| Capability / Operation | Admin `(Lvl 3)` | Instructor `(Lvl 2)` | TA `(Lvl 1)` | Student `(Lvl 1)` | Guest `(Lvl 0)` |
+| Capability / Operation | Admin (Lvl 3) | Instructor (Lvl 2) | TA (Lvl 1) | Student (Lvl 1) | Guest (Lvl 0) |
 |---|:---:|:---:|:---:|:---:|:---:|
-| **View own profile** | ✅ | ✅ | ✅ | ✅ | ❌ |
-| **Edit own profile** | ✅ | ✅ | ✅ | ❌ | ❌ |
-| **View grades** | ✅ *(All)* | ✅ *(Assigned)* | ❌ | ✅ *(Published Own Only)* | ❌ |
-| **Edit / enter grades** | ✅ *(All)* | ✅ *(Assigned)* | ❌ | ❌ | ❌ |
-| **View attendance** | ✅ *(All)* | ✅ *(Assigned)* | ✅ *(Assigned)* | ✅ *(Own Only)* | ❌ |
-| **Edit / manage attendance** | ✅ *(All)* | ✅ *(Assigned)* | ✅ *(Assigned)* | ❌ | ❌ |
-| **Manage users & assign roles** | ✅ | ❌ | ❌ | ❌ | ❌ |
-| **View public course info** | ✅ | ✅ | ✅ | ✅ | ✅ |
-| **View full course details** | ✅ | ✅ | ✅ | ✅ | ❌ |
-| **View student records** | ✅ *(All)* | ✅ *(Assigned)* | ✅ *(Assigned)* | ✅ *(Own Only)* | ❌ |
-| **Attendance & dept stats (`>= 3`)** | ✅ | ✅ | ✅ | ✅ | ❌ |
-| **Grade statistics (`>= 3`)** | ✅ *(All)* | ✅ *(Assigned)* | ❌ | ❌ | ❌ |
-| **MLS Read / NWD / Flow checks** | ✅ | ✅ | ✅ | ✅ | ❌ *(GUI)* / ✅ *(Lvl 0 SQL)* |
-| **Transfer classified data *(Flow)*** | ✅ | ✅ | ✅ | ❌ | ❌ |
-| **Submit role upgrade request *(Part B)*** | ❌ | ❌ | ✅ *(→ Instructor)* | ✅ *(→ TA / Instructor)* | ❌ |
-| **Approve / deny role requests *(Part B)*** | ✅ | ❌ | ❌ | ❌ | ❌ |
+| View own profile | Yes | Yes | Yes | Yes | No |
+| Edit own profile | Yes | Yes | Yes | No | No |
+| View grades | Yes (All) | Yes (Assigned) | No | Yes (Published Own) | No |
+| Edit / enter grades | Yes (All) | Yes (Assigned) | No | No | No |
+| View attendance | Yes (All) | Yes (Assigned) | Yes (Assigned) | Yes (Own Only) | No |
+| Edit / manage attendance | Yes (All) | Yes (Assigned) | Yes (Assigned) | No | No |
+| Manage users & assign roles | Yes | No | No | No | No |
+| View public course info | Yes | Yes | Yes | Yes | Yes |
+| View full course details | Yes | Yes | Yes | Yes | No |
+| View student records | Yes (All) | Yes (Assigned) | Yes (Assigned) | Yes (Own Only) | No |
+| Attendance & dept stats (`>= 3`) | Yes | Yes | Yes | Yes | No |
+| Grade statistics (`>= 3`) | Yes (All) | Yes (Assigned) | No | No | No |
+| MLS Read / NWD / Flow checks | Yes | Yes | Yes | Yes | GUI: No / SQL: Lvl 0 |
+| Transfer classified data (Flow) | Yes | Yes | Yes | No | No |
+| Submit role upgrade request (Part B) | No | No | Yes (→ Inst) | Yes (→ TA/Inst) | No |
+| Approve / deny role requests (Part B) | Yes | No | No | No | No |
 
-> **[Figure 1 — Screenshot Placeholder: SSMS Object Explorer showing the 5 SQL Roles, 10 Users, and Stored Procedures]**
+#### RBAC & Anti-Spoofing Test Cases
+| TC ID | Actor | Action Tested | Expected Result | Status |
+|---|---|---|---|---|
+| `RBAC-01` | `guest1` | Log in through GUI | Only the `Public Courses` tab is displayed. | PASS |
+| `RBAC-02` | `guest1` | Run `SELECT * FROM dbo.COURSE` in SSMS | Denied by SQL `DENY SELECT ON dbo.COURSE`. | PASS |
+| `RBAC-03` | `stud1` | Execute `dbo.usp_EditOwnProfile` | Blocked (`RBAC Violation` + SQL `DENY EXECUTE`). | PASS |
+| `RBAC-04` | `ta1` | Execute `dbo.usp_GetMyAssignedCourseGrades` | Blocked (`No access to grades` + SQL `DENY EXECUTE`). | PASS |
+| `RBAC-05` | `ta1` | Execute `dbo.usp_GetCourseGradeStatistics` | Blocked in SQL and hidden in GUI. | PASS |
+| `RBAC-06` | `guest1` | Set `SESSION_CONTEXT('User_ID') = 1` and call `usp_MLS_ReadByClassification 3` | Blocked (`50001: Authentication Error`) by `fn_GetVerifiedUserID()`. | PASS |
 
----
-
-### 4.2 Inference Control (2 Marks)
-
-Inference Control prevents users from deducing individual records from aggregate queries (`COUNT`, `AVG`) over small populations:
-
-- **Restricted Views**: `dbo.vw_Restricted_CourseStats` and `dbo.vw_Restricted_DepartmentStats` include `HAVING COUNT(DISTINCT Student_Key) >= 3`, guaranteeing no aggregate row is ever returned for a group smaller than 3.
-- **Explicit Refusal Procedures**: `usp_GetCourseStats`, `usp_GetDepartmentStats`, and `usp_GetCourseGradeStatistics` explicitly count active group membership before returning data and raise `THROW 50032 / 50034 / 50035: Inference Control Violation` when `< 3`.
-- **Pre-Seeded Demo Scenarios**:
-  - **Course `101` (Database Security)**: 4 students → **Allowed**
-  - **Course `102` (Data Mining)**: 2 students → **Blocked**
-  - **Department `Data Science`**: 3 students → **Allowed**
-  - **Department `Cyber Security`**: 1 student → **Blocked**
-
-> **[Figure 2 — Screenshot Placeholder: GUI Statistics Tab showing Course 101 Allowed vs. Course 102 Blocked Dialog]**
+> **[Figure 2 — Insert Screenshot: RBAC & Anti-Spoofing Verification in SSMS]**  
+> *Where to capture:* Open `database/08_verification_tests.sql` in **SSMS**, select and run **Test 2, Test 3, Test 4, and Test 5**, and capture the Results pane showing `PASS: SESSION_CONTEXT Spoofing Blocked`, `PASS: Guest Direct COURSE Blocked`, `PASS: Student Edit Own Profile Blocked`, and `PASS: TA View Grades Blocked`.
 
 ---
 
-### 4.3 Flow Control (2 Marks + 2 Bonus Marks)
+### 3.2 Inference Control
 
-1. **Prevent Downflow Procedures**:
-   - `dbo.usp_PreventDownflow (@Source_Table, @Target_Table)` resolves both table classifications via `dbo.fn_GetTableClassification()`. It enforces **NRU** (`@Clearance >= @SrcClass`) and **No Downflow** (`@TgtClass >= @SrcClass`), blocking transfers such as `USERS (3) → COURSE (0)` or `GRADES (2) → STUDENT (1)` and recording every attempt in `SECURITY_AUDIT_LOG`.
-   - `dbo.usp_TransferClassifiedData` delegates validation to `usp_PreventDownflow` before logging a completed transfer.
-2. **Declassification Triggers (`05_triggers_flow_and_nwd.sql`)**:
-   - `AFTER UPDATE` triggers on **all 7 classified tables** (`trg_GRADES_PreventDownflow`, `trg_ATTENDANCE_PreventDownflow`, `trg_ROLE_REQUESTS_PreventDownflow`, `trg_USERS_PreventDownflow`, `trg_SECURITY_AUDIT_LOG_PreventDownflow`, `trg_STUDENT_PreventDownflow`, `trg_INSTRUCTOR_PreventDownflow`) roll back any `UPDATE` attempting to reduce `Classification_Level`.
-3. **GUI Flow Restrictions — Bonus +2 (`gui/srms/core/flow_guard.py`)**:
-   - **Block Export (`+1 Bonus`)**: No export, download, save, or print functionality exists anywhere in the app; `Ctrl+S` and `Ctrl+P` are intercepted globally (`return "break"`).
-   - **Disable Copy/Paste (`+1 Bonus`)**: On all Secret (`2`) and Top Secret (`3`) screens (`Grades`, `Manage Users`, `Pending Role Requests`, `Grade Statistics`, and `Security Lab` output table), `flow_guard.protect()` intercepts `Ctrl+C`, `Ctrl+X`, `Ctrl+V`, `Ctrl+A`, `Ctrl+Insert`, `Shift+Insert`, `Shift+Delete`, virtual `<<Copy>>`/`<<Cut>>`/`<<Paste>>`, right/middle-click context menus, and mouse drag-selection.
-   - **Live Visual Feedback & Memory Hygiene**: Any blocked shortcut flashes a red **`[BLOCKED]`** warning directly in the screen's `ClassBanner`, and switching tabs or logging out clears displayed rows and wipes the OS clipboard via `clear_clipboard()`.
+#### Implementation
+- Query Set Size Control (`minimum group size = 3`) enforced via `HAVING COUNT(DISTINCT Student_Key) >= 3` in `vw_Restricted_CourseStats` and `vw_Restricted_DepartmentStats`, and explicit pre-checks in `usp_GetCourseStats`, `usp_GetDepartmentStats`, and `usp_GetCourseGradeStatistics`.
+- Grade statistics are restricted strictly to `Admin` and `Instructor` (preventing TAs from inferring student grades).
 
-> **[Figure 3 — Screenshot Placeholder: Security Lab Blocking `GRADES → COURSE` Downflow & Grades Screen Showing `[BLOCKED]` Copy/Export Banner]**
+#### Inference Control Test Cases
+| TC ID | Actor | Action Tested | Expected Result | Status |
+|---|---|---|---|---|
+| `INF-01` | `ta1` | `usp_GetCourseStats @Course_ID = 101` (4 students) | Allowed — returns aggregate attendance rate. | PASS |
+| `INF-02` | `ta1` | `usp_GetCourseStats @Course_ID = 102` (2 students) | Blocked (`Inference Control Violation: Query set size < 3`). | PASS |
+| `INF-03` | `stud1` | `usp_GetDepartmentStats @Department = N'Data Science'` (3 students) | Allowed — returns department statistics. | PASS |
+| `INF-04` | `stud1` | `usp_GetDepartmentStats @Department = N'Cyber Security'` (1 student) | Blocked (`Inference Control Violation: Query set size < 3`). | PASS |
 
----
-
-### 4.4 Multilevel Security — Bell–LaPadula (2 Marks + 1 Bonus Mark)
-
-1. **No Read Up (Simple Security Property)**:
-   - `dbo.usp_MLS_ReadByClassification (@TargetLevel)` blocks any read where `@Clearance < @TargetLevel` with `THROW 50071: MLS No Read Up (NRU) Violation`.
-   - Classification views (`vw_MLS_Courses`, `vw_MLS_Students`, `vw_MLS_Grades`, `vw_MLS_RoleRequests`) enforce `Object.Classification_Level <= User.Clearance_Level` **combined with RBAC row-scoping** so no user can ever inspect unauthorized peer records even at their own clearance level.
-2. **No Write Down (`*`-Property — `+1 Bonus`)**:
-   - `dbo.usp_EnforceNoWriteDown (@Target_Table)` checks `@Clearance <= @TargetClass`. Attempting to write from Instructor (`2`) into `STUDENT (1)` or `COURSE (0)` is blocked (`THROW 50042: MLS No Write Down (NWD) Violation`) and logged in `SECURITY_AUDIT_LOG`.
-   - Enforced directly in write workflows (`usp_EditOwnProfile`, `usp_SaveAttendanceForAssignedCourse`, `usp_SaveGradeForAssignedCourse`, `usp_AdminManageUsers`) and at table level via `trg_COURSE_NoWriteDown` and `trg_STUDENT_NoWriteDown`.
-
-> **[Figure 4 — Screenshot Placeholder: Security Lab Demonstrating NRU Block (Student Reading Level 2) and NWD Block (Instructor Writing to `STUDENT`)]**
+> **[Figure 3 — Insert Screenshot: Inference Control in GUI]**  
+> *Where to capture:* Launch `py -3.13 gui/main.py` → log in as `ta1` (`Ta@123`) → open **Statistics → Per Course** → take a screenshot of Course ID `101` (**Load** showing results) and Course ID `102` (**Load** showing the `"Security Policy Enforced by Database"` warning popup).
 
 ---
 
-### 4.5 Encryption at Rest (2 Marks)
+### 3.3 Flow Control (+2 Bonus)
 
-- **Key Hierarchy (`01_create_database_and_encryption.sql`)**:
-  ```text
-  Database Master Key (SRMS_MasterKey@2026!)
-      └── Certificate: SRMS_Cert
-              └── Symmetric Key: SRMS_AES_Key (Algorithm = AES_256)
-  ```
-- **SQL Functions Used**: `EncryptByKey(Key_GUID(N'SRMS_AES_Key'), ...)` on write; `DecryptByKey(...)` strictly inside authenticated `*_Internal` stored procedures on read; `HASHBYTES('SHA2_256', ...)` for login credential verification.
-- **Zero Key Exposure**: Neither `gui/` nor any non-`dbo` SQL user has `CONTROL` on `SRMS_Cert` or `REFERENCES` on `SRMS_AES_Key`.
+#### Implementation
+- **Database Downflow Prevention**: `usp_PreventDownflow` and `usp_TransferClassifiedData` block any transfer where `Target_Classification < Source_Classification` and log every attempt in `SECURITY_AUDIT_LOG`.
+- **Declassification Triggers (`05_triggers_flow_and_nwd.sql`)**: `AFTER UPDATE` triggers on all 7 classified tables (`GRADES`, `ATTENDANCE`, `ROLE_REQUESTS`, `USERS`, `SECURITY_AUDIT_LOG`, `STUDENT`, `INSTRUCTOR`) roll back any `UPDATE` attempting to lower `Classification_Level`.
+- **GUI Export & Copy/Paste Blocking (+2 Bonus — `gui/srms/core/flow_guard.py`)**:
+  - *Block Export (+1)*: No export, save, or print buttons exist; `Ctrl+S` and `Ctrl+P` are blocked globally.
+  - *Disable Copy/Paste (+1)*: Blocks `Ctrl+C/X/V/A`, `Ctrl+Insert`, `Shift+Insert`, `Shift+Delete`, right-click, and drag-copy on Secret/Top Secret panels, flashes a `[BLOCKED]` message in `ClassBanner`, and wipes the OS clipboard on tab change and logout.
 
-> **[Figure 5 — Screenshot Placeholder: SSMS Output of `08_verification_tests.sql` Test 1 Showing Raw Ciphertext (`0x00...`) Alongside `DecryptByKey()` Plaintext]**
+#### Flow Control Test Cases
+| TC ID | Actor | Action Tested | Expected Result | Status |
+|---|---|---|---|---|
+| `FLOW-01` | `inst1` | Transfer `STUDENT (1)` → `GRADES (2)` | Allowed (upward flow) and logged in `SECURITY_AUDIT_LOG`. | PASS |
+| `FLOW-02` | `inst1` | Transfer `GRADES (2)` → `COURSE (0)` | Blocked (`Flow Control Violation: Downflow blocked`). | PASS |
+| `FLOW-03` | `dbo` | `UPDATE GRADES SET Classification_Level = 0` and `UPDATE USERS SET Classification_Level = 1` | Rolled back by `trg_GRADES_PreventDownflow` and `trg_USERS_PreventDownflow`. | PASS |
+| `FLOW-04` | `inst1` | Press `Ctrl+C`, `Ctrl+S`, `Ctrl+P`, or right-click on `Grades` (Secret) | Banner flashes `[BLOCKED]`; pasting into Notepad yields empty clipboard. | PASS |
 
----
-
-## 5. Desktop GUI Application & Role-Based Screens (4 Marks)
-
-| Screen / Role | Requirements Covered | Key Features & Security Controls |
-|---|---|---|
-| **Login Form** (`login.py`) | Section 5.1 | Username/password authentication via `usp_LoginUser` (`SHA2_256` + AES username match), automatic role & clearance detection, generic auth failure messages (`show_technical_errors = false`), password field cleared immediately after submit. |
-| **Admin GUI** | Section 5.2 + Part B | Tabs: `My Profile`, `Manage Users` (LIST, CREATE with strict username regex validation, UPDATE_ROLE), `Pending Role Requests` (Approve/Deny), `Grades`, `Attendance`, `Public Courses`, `Course Details`, `Statistics` (incl. Grades), `Security Lab`. Top Secret panels protected by `flow_guard`. |
-| **Instructor GUI** | Section 5.3 | Tabs: `My Profile`, `Grades` (Secret — enter/edit/publish grades for assigned courses, copy/export blocked), `Attendance` (assigned courses), `Public Courses`, `Course Details`, `Statistics` (incl. assigned course Grades), `Security Lab`. |
-| **TA GUI** | Section 5.4 + Part B | Tabs: `My Profile`, `My Students` (assigned courses only), `Attendance` (toggle Present/Absent & add records for assigned courses), `Public Courses`, `Course Details`, `Statistics` (**no Grades sub-tab**), `Request Role Upgrade` (`→ Instructor`), `Security Lab`. **Zero access to grades.** |
-| **Student GUI** | Section 5.5 + Part B | Tabs: `My Profile` (read-only, AES-decrypted Student ID & Phone), `My Attendance` (own only), `My Published Grades` (published only, no `Date_Entered`), `Public Courses`, `Course Details`, `Statistics` (attendance/dept only), `Request Role Upgrade` (`→ TA / Instructor`), `Security Lab`. |
-| **Guest GUI** | Section 5.6 | Single tab only: **`Public Courses`** (`Course_ID`, `Course_Name`, `Public_Info`). Complete isolation from all other features. |
-
-> **[Figure 6 — Screenshot Placeholder: Login Screen & Guest GUI (Public Courses Only)]**  
-> **[Figure 7 — Screenshot Placeholder: Student GUI (Own Profile & Published Grades) & TA GUI (Assigned Students, No Grades Tab)]**  
-> **[Figure 8 — Screenshot Placeholder: Admin Manage Users Screen (Top Secret Banner)]**
+> **[Figure 4 — Insert Screenshot: Flow Control Downflow Block & GUI Copy/Export Blocking (+2 Bonus)]**  
+> *Where to capture:* Log in as `inst1` (`Inst@123`) → **(a)** open **Security Lab**, select Source `GRADES` → Target `COURSE`, click **Attempt Transfer** and capture the blocked dialog; **(b)** open **Grades**, press `Ctrl+C`, and capture the `[BLOCKED] Copy / cut / paste is blocked` notice in the banner.
 
 ---
 
-## 6. Part B: Role Upgrade Request Workflow (10 Marks)
+### 3.4 Multilevel Security — Bell–LaPadula (+1 Bonus)
 
-```mermaid
-sequenceDiagram
-    actor User as Student / TA
-    participant ReqUI as Request Role Upgrade Tab
-    participant DB as SQL Server (ROLE_REQUESTS & USERS)
-    actor Admin as Admin Pending Requests Tab
+#### Implementation
+- **No Read Up (NRU)**: Enforced in `usp_MLS_ReadByClassification` (`@Clearance < @TargetLevel` → `THROW 50071`) and classification views (`vw_MLS_Courses`, `vw_MLS_Students`, `vw_MLS_Grades`, `vw_MLS_RoleRequests`) combined with RBAC row-scoping.
+- **No Write Down (+1 Bonus)**: Enforced via `usp_EnforceNoWriteDown` (`@Clearance > @TargetClass` → `THROW 50042`), called in write procedures and reinforced by `trg_COURSE_NoWriteDown` and `trg_STUDENT_NoWriteDown`.
 
-    User->>ReqUI: Choose Target Role + Reason + Optional Comments
-    ReqUI->>DB: EXEC dbo.usp_SubmitRoleRequest
-    DB-->>ReqUI: Inserted with Status='Pending' (User role unchanged)
-    Admin->>DB: EXEC dbo.usp_Admin_GetPendingRoleRequests
-    DB-->>Admin: Displays Username, Current_Role, Requested_Role, Reason, Date_Submitted, Status
-    alt Approve
-        Admin->>DB: EXEC dbo.usp_Admin_ReviewRoleRequest (@Decision='Approve')
-        DB->>DB: Atomic Transaction: Update USERS.User_Role + Clearance + Entity Link + SQL ALTER ROLE + Status='Approved'
-    else Deny
-        Admin->>DB: EXEC dbo.usp_Admin_ReviewRoleRequest (@Decision='Deny')
-        DB->>DB: Update Status='Denied' ONLY (User role unchanged)
-    end
-```
+#### MLS Test Cases
+| TC ID | Actor | Action Tested | Expected Result | Status |
+|---|---|---|---|---|
+| `MLS-01` | `stud1` (Lvl 1) | `usp_MLS_ReadByClassification @TargetLevel = 1` | Allowed — returns only `stud1`'s own record. | PASS |
+| `MLS-02` | `stud1` (Lvl 1) | `usp_MLS_ReadByClassification @TargetLevel = 2` (Secret) | Blocked (`MLS No Read Up (NRU) Violation`). | PASS |
+| `MLS-03` | `inst1` (Lvl 2) | `usp_EnforceNoWriteDown @Target_Table = N'STUDENT'` (Lvl 1) | Blocked (`MLS No Write Down (NWD) Violation`) and audit-logged. | PASS |
+| `MLS-04` | `admin1` (Lvl 3) | `usp_MLS_ReadByClassification @TargetLevel = 3` (Top Secret) | Allowed — returns `ROLE_REQUESTS` metadata. | PASS |
 
-### Enforced Safeguards
-- **No Self-Escalation**: `usp_SubmitRoleRequest` inserts strictly into `dbo.ROLE_REQUESTS` with `Status = N'Pending'` and never modifies `dbo.USERS`.
-- **Validation Rules**: Blocks empty justification, duplicate pending requests per user, downgrades/same-role requests (`fn_RoleRank`), and direct self-service requests to `Admin`.
-- **Atomic Role Transition on Approval**: `usp_Admin_ReviewRoleRequest_Internal` runs inside a single transaction updating `USERS.User_Role`, `Clearance_Level`, entity references (preserving `USERS.Full_Name` when promoting TA → Instructor), SQL Server role membership (`ALTER ROLE DROP/ADD MEMBER`), and `ROLE_REQUESTS.Status = 'Approved'`.
-
-> **[Figure 9 — Screenshot Placeholder: Student Submitting Role Upgrade Request (`Status: Pending`)]**  
-> **[Figure 10 — Screenshot Placeholder: Admin Pending Role Requests Dashboard Before & After Approve / Deny]**
+> **[Figure 5 — Insert Screenshot: MLS No Read Up & No Write Down (+1 Bonus) in Security Lab]**  
+> *Where to capture:* **(a)** Log in as `stud1` (`Stud@123`) → **Security Lab** → Target Level `2` → **Attempt Read** (capture NRU block); **(b)** log in as `inst1` (`Inst@123`) → **Security Lab** → Target Table `STUDENT` → **Attempt Write (No Write Down)** (capture NWD block).
 
 ---
 
-## 7. Comprehensive Test Cases & Verification Suite
+### 3.5 Encryption at Rest (AES-256 + SHA-256)
 
-All 25 test cases below are verified via [`database/08_verification_tests.sql`](database/08_verification_tests.sql) and live GUI walkthroughs:
+#### Implementation
+- **Key Hierarchy (`01_create_database_and_encryption.sql`)**: `Database Master Key` → Certificate `SRMS_Cert` → Symmetric Key `SRMS_AES_Key` (`AES_256`).
+- **Encrypted Columns**: `STUDENT.Student_Number_Encrypted`, `STUDENT.Phone_Encrypted`, `GRADES.Grade_Value_Encrypted`, `USERS.Username_Encrypted`, `USERS.Password_Encrypted`, `ROLE_REQUESTS.Username_Encrypted`.
+- **Secure Login Hashing**: `USERS.Username_Hash` and `USERS.Password_Hash` (`SHA2_256`) verified inside `usp_LoginUser_Internal`. Every key open is closed inside `TRY/CATCH`.
 
-| TC ID | Security Model | Actor | Test Action | Expected Outcome | Status |
-|---|---|---|---|---|---|
-| **RBAC-01** | Access Control | `guest1` | Login via GUI | Sees **only** `Public Courses` tab. | PASS |
-| **RBAC-02** | Access Control | `guest1` | `SELECT * FROM dbo.COURSE` in SSMS | Blocked by SQL `DENY SELECT`. | PASS |
-| **RBAC-03** | Access Control | `stud1` | Call `usp_EditOwnProfile` | Blocked (`RBAC Violation` + SQL `DENY EXECUTE`). | PASS |
-| **RBAC-04** | Access Control | `ta1` | Call `usp_GetMyAssignedCourseGrades` | Blocked (`RBAC Violation` + SQL `DENY EXECUTE`). | PASS |
-| **RBAC-05** | Access Control | `ta1` | Call `usp_GetCourseGradeStatistics` | Blocked (`No access to grades`). | PASS |
-| **RBAC-06** | Anti-Spoofing | `guest1` | Set `SESSION_CONTEXT('User_ID') = 1` & call `usp_MLS_ReadByClassification 3` | Blocked (`Authentication Error`) by `fn_GetVerifiedUserID()`. | PASS |
-| **INF-01** | Inference Control | `ta1` | `usp_GetCourseStats @Course_ID = 101` (4 students) | Allowed — returns aggregate attendance rate. | PASS |
-| **INF-02** | Inference Control | `ta1` | `usp_GetCourseStats @Course_ID = 102` (2 students) | Blocked (`Inference Control Violation: < 3`). | PASS |
-| **INF-03** | Inference Control | `stud1` | `usp_GetDepartmentStats N'Data Science'` (3 students) | Allowed — returns department statistics. | PASS |
-| **INF-04** | Inference Control | `stud1` | `usp_GetDepartmentStats N'Cyber Security'` (1 student) | Blocked (`Inference Control Violation: < 3`). | PASS |
-| **FLOW-01** | Flow Control | `inst1` | Transfer `STUDENT (1)` → `GRADES (2)` | Allowed (upward flow) & logged in `SECURITY_AUDIT_LOG`. | PASS |
-| **FLOW-02** | Flow Control | `inst1` | Transfer `GRADES (2)` → `COURSE (0)` | Blocked (`Flow Control Violation: Downflow blocked`). | PASS |
-| **FLOW-03** | Flow Control | `dbo` | `UPDATE GRADES SET Classification_Level = 0` & `UPDATE USERS SET Classification_Level = 1` | Rolled back by `trg_GRADES_PreventDownflow` & `trg_USERS_PreventDownflow`. | PASS |
-| **FLOW-04** | Flow Bonus (+2) | `inst1` | Press `Ctrl+C`, `Ctrl+S`, `Ctrl+P`, right-click on `Grades` | Blocked — banner flashes `[BLOCKED]`; Notepad paste is empty. | PASS |
-| **MLS-01** | MLS (NRU) | `stud1` | `usp_MLS_ReadByClassification @TargetLevel = 1` | Allowed — returns **only** `stud1`'s own row (RBAC + MLS scoped). | PASS |
-| **MLS-02** | MLS (NRU) | `stud1` | `usp_MLS_ReadByClassification @TargetLevel = 2` | Blocked (`MLS No Read Up Violation`). | PASS |
-| **MLS-03** | MLS (NWD +1) | `inst1` | `usp_EnforceNoWriteDown N'STUDENT'` | Blocked (`MLS No Write Down Violation`) & logged. | PASS |
-| **MLS-04** | MLS (NRU) | `admin1` | `usp_MLS_ReadByClassification @TargetLevel = 3` | Allowed — returns Top Secret `ROLE_REQUESTS` metadata. | PASS |
-| **ENC-01** | Encryption | `dbo` | `SELECT` raw encrypted columns without opening key | Returns unreadable binary ciphertext (`0x00...`). | PASS |
-| **ENC-02** | Encryption | `dbo` | Run Test 1 with `OPEN SYMMETRIC KEY` & `DecryptByKey()` | Accurately decrypts Student IDs, Phones, Usernames, and Grades. | PASS |
-| **ENC-03** | Encryption | `stud1` | Login with wrong password vs. valid password | Wrong password rejected generically; valid login succeeds via `SHA2_256`. | PASS |
-| **PARTB-01** | Part B | `stud2` | Submit Role Upgrade Request (`Student → TA`) | Saved as `Pending`; `stud2` remains `Student`. | PASS |
-| **PARTB-02** | Part B | `stud1` | Submit duplicate request while one is `Pending` | Blocked (`Validation Error: already have a pending request`). | PASS |
-| **PARTB-03** | Part B | `admin1` | Click **Approve** on `stud2`'s request | Status → `Approved`; `USERS.User_Role` & SQL role updated to `TA`. | PASS |
-| **PARTB-04** | Part B | `admin1` | Click **Deny** on `stud1`'s request | Status → `Denied`; `stud1` remains `Student`. | PASS |
+#### Encryption Test Cases
+| TC ID | Actor | Action Tested | Expected Result | Status |
+|---|---|---|---|---|
+| `ENC-01` | `dbo` | `SELECT` encrypted columns without opening symmetric key | Returns unreadable binary ciphertext (`0x00...`). | PASS |
+| `ENC-02` | `dbo` | Run `08_verification_tests.sql` Test 1 (`OPEN SYMMETRIC KEY` + `DecryptByKey()`) | Accurately decrypts Usernames, Student IDs (`1001`–`1004`), Phones, and Grades (`92.50`, etc.). | PASS |
+| `ENC-03` | `stud1` | Login with wrong password vs. valid password (`Stud@123`) | Generic auth failure vs. verified session via `SHA2_256`. | PASS |
+
+> **[Figure 6 — Insert Screenshot: AES-256 Ciphertext vs. `DecryptByKey()` Output in SSMS]**  
+> *Where to capture:* Open `database/08_verification_tests.sql` in **SSMS**, highlight and execute **Test 1** (lines 11–34), and capture the Results table showing raw `0x...` encrypted columns next to their decrypted plaintext columns.
 
 ---
 
-## 8. Viva Defense Q&A Guide
+## 4. Role-Based GUI Application
 
-| Likely Viva Question | Authoritative Answer |
-|---|---|
-| **1. Why not encrypt `Student_ID` directly as the Primary Key?** | SQL Server's `EncryptByKey()` adds a random IV per encryption call (non-deterministic), so identical plaintexts produce different ciphertexts and cannot be used in FK joins. Using a surrogate `Student_Key` preserves relational integrity while `Student_Number_Encrypted` stays AES-256 encrypted at rest. |
-| **2. Why do you store BOTH `Password_Encrypted` and `Password_Hash`?** | Section 4.5 requires `EncryptByKey()` on passwords, while Section 5.1 requires hashing for login authentication. Storing `Password_Hash` (`SHA2_256`) enables secure hash comparison at login without decrypting passwords, while `Password_Encrypted` satisfies the AES-at-rest requirement. |
-| **3. How do you stop a user from forging `SESSION_CONTEXT('User_ID')`?** | Every public stored procedure runs `AS CALLER` (never `WITH EXECUTE AS OWNER`), so `USER_NAME()` inside `fn_GetVerifiedUserID()` always returns the true impersonated database user (`stud1`, `guest1`). If `SESSION_CONTEXT('User_ID')` does not match the hashed `USER_NAME()`, the call is immediately rejected. |
-| **4. If public SPs run `AS CALLER` and tables have `DENY SELECT`, how do SPs still read data?** | Through **SQL Server Ownership Chaining**: because both the stored procedures (`dbo.usp_*`) and tables (`dbo.*`) are owned by `dbo`, SQL Server checks permission only on the procedure, not the underlying tables. Only `OPEN SYMMETRIC KEY` and dynamic DDL require `WITH EXECUTE AS OWNER` — isolated inside un-granted `*_Internal` helpers. |
-| **5. Why is `ATTENDANCE` set to Confidential (1) instead of Secret (2)?** | Under strict Bell–LaPadula No Read Up, Students and TAs (Clearance 1) could not view or manage attendance if the table were Level 2. Setting `ATTENDANCE` to Level 1 satisfies NRU cleanly, while Instructor/Admin writes are governed and logged as **Trusted Subject** operations in `SECURITY_AUDIT_LOG`. |
-| **6. How can a Student view published grades without breaking MLS (`GRADES = Secret`)?** | Through controlled declassification in `vw_StudentPublishedGrades`: once an Instructor sets `Is_Published = 1`, the view exposes only that student's own grade value (never `Date_Entered`) at effective level `Confidential (1)`. |
-| **7. What guarantees a Student cannot self-upgrade in Part B?** | `usp_SubmitRoleRequest` only inserts a `Pending` row into `ROLE_REQUESTS` and never touches `USERS`. Only `usp_Admin_ReviewRoleRequest` (explicitly `DENY EXECUTE` to all non-Admin roles) can update `USERS.User_Role` and SQL Server role membership inside an atomic transaction. |
-| **8. How does GUI Copy/Paste & Export Blocking work (Bonus +2)?** | `flow_guard.py` binds all clipboard, export, print, right-click, and drag events on Secret/Top Secret widgets to return `"break"`, flashes an immediate `[BLOCKED]` alert in `ClassBanner`, sets `exportselection=False`, and wipes the OS clipboard whenever the user leaves the tab or logs out. |
+The desktop client (`gui/main.py`) separates core database/security infrastructure (`gui/srms/core/`) from role-based UI screens (`gui/srms/ui/`). Database calls run asynchronously on a background worker thread so the interface remains responsive, and `show_technical_errors = false` prevents leaking raw ODBC error details.
+
+| Role / Screen | Clearance | Visible Tabs (`gui/srms/ui/router.py`) | Key Enforced Constraints |
+|---|---|---|---|
+| **Login Form** | Pre-Auth | Sign In (`Username`, masked `Password`) | `SHA2_256` hashed login; automatic role & clearance detection; password cleared immediately after submit. |
+| **Admin** | 3 – Top Secret | My Profile, Manage Users, Pending Role Requests, Grades, Attendance, Public Courses, Course Details, Statistics (incl. Grades), Security Lab | Full user creation (regex-validated) & role assignment; Top Secret `flow_guard` enabled. |
+| **Instructor** | 2 – Secret | My Profile, Grades, Attendance, Public Courses, Course Details, Statistics (incl. Grades), Security Lab | Scoped to assigned courses; Secret `flow_guard` enabled on Grades. |
+| **TA** | 1 – Confidential | My Profile, My Students, Attendance, Public Courses, Course Details, Statistics (No Grades), Request Role Upgrade, Security Lab | Assigned courses only; zero access to grades or grade statistics. |
+| **Student** | 1 – Confidential | My Profile (Read-Only), My Attendance, My Published Grades, Public Courses, Course Details, Statistics (No Grades), Request Role Upgrade, Security Lab | Own records only; read-only profile; published grades only without `Date_Entered`. |
+| **Guest** | 0 – Public | Public Courses *(single tab only)* | Complete isolation from all internal data and features. |
+
+> **[Figure 7 — Insert Screenshot: Login, Guest, Student, and TA GUI Views]**  
+> *Where to capture:* Launch `py -3.13 gui/main.py` and capture: **(a)** Login window; **(b)** `guest1` (`Guest@123`) showing only `Public Courses`; **(c)** `stud1` (`Stud@123`) on `My Profile` and `My Published Grades`; **(d)** `ta1` (`Ta@123`) on `My Students` confirming no `Grades` tab exists.
+
+> **[Figure 8 — Insert Screenshot: Admin & Instructor GUI Views]**  
+> *Where to capture:* Launch `py -3.13 gui/main.py` and capture: **(a)** `admin1` (`Admin@123`) on `Manage Users`; **(b)** `inst1` (`Inst@123`) on `Grades` showing decrypted grades and `Date_Entered`.
+
+---
+
+## 5. Part B: Role Upgrade Request Workflow
+
+### 5.1 Student / TA Request Submission
+- **GUI Interface**: Dedicated **`Request Role Upgrade`** tab (`gui/srms/ui/screens/role_requests.py`) available to `Student` (`→ TA`, `→ Instructor`) and `TA` (`→ Instructor`).
+- **Inputs**: Target role dropdown, required reason/justification, and optional comments.
+- **Database Enforcement**: Calls `dbo.usp_SubmitRoleRequest`, recording `User_ID`, AES-encrypted username, `Current_Role`, `Requested_Role`, `Reason`, `Comments`, `Date_Submitted`, and `Status = N'Pending'` in `dbo.ROLE_REQUESTS`. Does **not** modify `dbo.USERS`, prevents duplicate pending requests, and rejects direct self-service requests to `Admin`.
+
+### 5.2 Admin Pending Requests Dashboard
+- **GUI Interface**: Dedicated **`Pending Role Requests`** tab in the Admin GUI calling `dbo.usp_Admin_GetPendingRoleRequests`.
+- **Displayed Columns**: `Request_ID`, `Username`, `Current_Role`, `Requested_Role`, `Reason`, `Comments`, `Date_Submitted`, `Status (Pending)`.
+- **Admin Actions (`dbo.usp_Admin_ReviewRoleRequest`)**:
+  - **Approve**: Atomically updates `USERS.User_Role`, `Clearance_Level`, entity linkage (preserving `Full_Name`), SQL Server role membership (`ALTER ROLE ... DROP/ADD MEMBER`), and marks the request `Approved`.
+  - **Deny**: Updates only the request status to `Denied`, leaving the user's role unchanged.
+
+#### Part B Test Cases
+| TC ID | Actor | Action Tested | Expected Result | Status |
+|---|---|---|---|---|
+| `PARTB-01` | `stud2` | Submit upgrade request (`Student → TA`) with reason & comment | Saved in `ROLE_REQUESTS` as `Pending`; `stud2` remains `Student`. | PASS |
+| `PARTB-02` | `stud1` | Submit second request while one is already `Pending` | Blocked (`Validation Error: You already have a pending role request`). | PASS |
+| `PARTB-03` | `admin1` | Click **Approve** on `stud2`'s request | Status becomes `Approved`; `USERS.User_Role` and SQL role update to `TA`. | PASS |
+| `PARTB-04` | `admin1` | Click **Deny** on `stud1`'s request | Status becomes `Denied`; `stud1` remains `Student`. | PASS |
+
+> **[Figure 9 — Insert Screenshot: Part B — Student Submitting Role Upgrade Request]**  
+> *Where to capture:* Log in as `stud2` (`Stud@123`) → open **`Request Role Upgrade`** → select `TA`, type a reason and optional comment → click **Submit Request** → capture the table showing the new request with `Status: Pending` while the header still reads `Role: Student`.
+
+> **[Figure 10 — Insert Screenshot: Part B — Admin Pending Role Requests & Post-Approval Verification]**  
+> *Where to capture:* Log in as `admin1` (`Admin@123`) → **(a)** open **`Pending Role Requests`** showing `stud2` and `stud1` with all 6 required columns and **Approve / Deny** buttons; **(b)** approve `stud2` and deny `stud1`, then switch to **`Manage Users`** and capture `stud2` updated to `TA` while `stud1` remains `Student`.
+
+---
+
+## 6. Summary of Verification Suite
+
+All 25 test cases across RBAC, Anti-Spoofing, Inference Control, Flow Control (+2 Bonus), MLS (+1 Bonus), AES-256 Encryption, and Part B are automated in `database/08_verification_tests.sql` (non-destructive via `BEGIN TRANSACTION ... ROLLBACK`) and verified end-to-end through the Python desktop GUI.

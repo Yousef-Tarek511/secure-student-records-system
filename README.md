@@ -269,7 +269,7 @@ python main.py
 
 | Resource | Purpose |
 |---|---|
-| 📄 [**Technical Documentation Report (PDF)**](docs/SRMS_Documentation_Report.pdf) | Publication-grade 7-page academic report (Architecture, ER Diagram, 5 Models, Part B, 25 Test Cases & Viva Q&A) |
+| 📄 [**Technical Documentation Report (PDF)**](docs/SRMS_Documentation_Report.pdf) | Clean minimalist 10-page academic report (Schema, ER Diagram, 5 Models, Part B, 25 Test Cases & 10 Screenshot Frames) |
 | 📝 [**Technical Documentation Report (Markdown)**](docs/SRMS_Documentation_Report.md) | Editable Markdown source for the full technical documentation report |
 | 📊 [**SRMS Audit & Changes Summary (PDF)**](docs/SRMS_Audit_and_Changes_Summary.pdf) | Visual 5-page breakdown of every security fix, bug resolved, and the refactored architecture |
 | 🎬 [**5-Minute Demo Script**](docs/Demo_Script_5Min.md) | Timed presentation & video script hitting every Part A, Bonus (+3), and Part B rubric point |
